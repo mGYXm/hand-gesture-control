@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>Жестофуфелинатор · Камера телефона</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#eaf1fa;font:16px system-ui,sans-serif;padding:26px 20px;max-width:620px;margin:auto}
+.tag{color:#56dfc0;font-size:12px;letter-spacing:3px}h1{font-size:30px;margin:12px 0 8px}p{color:#a7b6cc;line-height:1.55}
+video{width:100%;max-height:48vh;object-fit:contain;background:#172439;border-radius:20px;margin:12px 0}
+button,select{width:100%;border:0;border-radius:12px;padding:15px;margin:6px 0;font:inherit}button{background:#56dfc0;color:#09241e;font-weight:700}button:disabled{opacity:.5}
+select{background:#1b2b42;color:#eaf1fa}.secondary{background:#24344b;color:#eaf1fa}#status{padding:14px;background:#172439;border-radius:12px;white-space:pre-line}.small{font-size:13px}
+</style>
+<div class="tag">Жестофуфелинатор / Камера телефона</div>
+<h1>Твоя рука — пульт</h1>
+<p>Поставьте телефон устойчиво и держите кисть целиком в кадре. Оставьте эту страницу открытой.</p>
+<video id="video" autoplay playsinline muted></video>
+<select id="cameras" aria-label="Выбор камеры"><option value="">Основная камера</option></select>
+<button id="start">Включить камеру</button>
+<button id="stop" class="secondary" disabled>Остановить передачу</button>
+<p id="status" role="status">Камера выключена. Микрофон не используется.</p>
+<p class="small">Видео передаётся по локальной сети на ваш компьютер. Действия жестами включаются в приложении на компьютере.</p>
+<script>
+const video=document.querySelector('#video'), cameras=document.querySelector('#cameras');
+const start=document.querySelector('#start'), stop=document.querySelector('#stop'), status=document.querySelector('#status');
+const token=new URLSearchParams(location.search).get('token');
+const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d');
+let stream=null, running=false, generation=0, abort=null;
+function shutdown(message='Передача остановлена.') {
+  running=false;generation++;abort?.abort();stream?.getTracks().forEach(t=>t.stop());stream=null;
+  video.srcObject=null;start.disabled=false;stop.disabled=true;cameras.disabled=false;status.textContent=message;
+}
+async function sendLoop(id) {
+  let failures=0;
+  while(running && id===generation) {
+    const began=performance.now();
+    if(video.readyState<2){await new Promise(r=>setTimeout(r,80));continue;}
+    const scale=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
+    canvas.width=Math.max(1,Math.round(video.videoWidth*scale));canvas.height=Math.max(1,Math.round(video.videoHeight*scale));
+    ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.65));
+    if(!running || id!==generation) break;
+    abort=new AbortController();const timeout=setTimeout(()=>abort?.abort(),3000);
+    try {
+      const response=await fetch('/frame?token='+encodeURIComponent(token),{method:'POST',body:blob,
+        headers:{'Content-Type':'image/jpeg'},signal:abort.signal});
+      if(!response.ok) throw new Error('HTTP '+response.status);
+      failures=0;status.textContent='● Камера подключена · '+canvas.width+' × '+canvas.height+'\nПокажите жест перед камерой.';
+    } catch(error) {
+      if(!running || id!==generation) break;
+      failures++;status.textContent='Нет связи с компьютером. Повторное подключение…';
+      if(failures>=8){shutdown('Связь потеряна. Проверьте Wi-Fi и повторно включите камеру.');break;}
+    } finally {clearTimeout(timeout);}
+    await new Promise(r=>setTimeout(r,Math.max(failures?500:0,40-(performance.now()-began))));
+  }
+}
+start.onclick=async()=>{
+  start.disabled=true;cameras.disabled=true;
+  try {
+    if(!navigator.mediaDevices?.getUserMedia) throw new Error('Браузер не разрешил доступ к камере. Нужен HTTPS; проверьте локальный сертификат и разрешения камеры или попробуйте другой браузер.');
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:cameras.value?
+      {deviceId:{exact:cameras.value},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}:
+      {facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}});
+    video.srcObject=stream;await video.play();
+    const selected=stream.getVideoTracks()[0].getSettings().deviceId;
+    const devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    cameras.replaceChildren(...devices.map((d,i)=>new Option(d.label||'Камера '+(i+1),d.deviceId)));
+    cameras.value=selected||'';running=true;stop.disabled=false;generation++;sendLoop(generation);
+  } catch(error){shutdown('Не удалось включить камеру: '+error.message+'\nРазрешите камеру в настройках сайта.');}
+};
+stop.onclick=()=>shutdown();
+window.addEventListener('pagehide',()=>shutdown());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)shutdown('Передача приостановлена: страница была скрыта. Нажмите «Включить камеру».');});
+</script>
+</html>
